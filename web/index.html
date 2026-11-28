@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>文本条件核验</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #16181e;
+      --card: #262a36;
+      --card-on: #304e70;
+      --text: #eceef2;
+      --muted: #a8aeba;
+      --green: #4ad68c;
+      --red: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 380px;
+      gap: 20px;
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    canvas, video { width: 100%; border-radius: 12px; background: #000; }
+    video { display: none; }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    p { color: var(--muted); line-height: 1.5; }
+    button, input {
+      font: inherit;
+      color: var(--text);
+      background: var(--card);
+      border: 0;
+      border-radius: 8px;
+    }
+    button { cursor: pointer; padding: 10px 12px; text-align: left; }
+    button.active { background: var(--card-on); }
+    button.primary, button.go { text-align: center; background: #3d6f9a; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    .prompts, .enroll { display: grid; gap: 8px; margin-top: 12px; }
+    textarea {
+      width: 100%;
+      margin-top: 8px;
+      padding: 10px 12px;
+      resize: vertical;
+      font: inherit;
+      color: var(--text);
+      background: var(--card);
+      border: 0;
+      border-radius: 8px;
+    }
+    .prompt-label { display: block; margin-top: 16px; }
+    .prompt-help { margin: 8px 0 0; font-size: 14px; }
+    .result {
+      margin-top: 16px;
+      padding: 14px;
+      border-radius: 12px;
+      background: var(--card);
+    }
+    .banner {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 10px;
+      text-align: center;
+      font-size: 28px;
+      color: #14181c;
+      background: var(--red);
+    }
+    .banner.ok { background: var(--green); }
+    .check { margin: 6px 0; }
+    .check.ok { color: var(--green); }
+    .check.bad { color: var(--red); }
+    input { padding: 10px 12px; }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section>
+      <canvas id="view"></canvas>
+      <video id="camera" autoplay playsinline muted></video>
+      <p id="hint">点右侧「打开摄像头」。第一次需要允许使用摄像头。</p>
+    </section>
+    <aside>
+      <h1>文本条件核验</h1>
+      <p id="enrolled">正在连接服务器…</p>
+      <button id="start" class="primary" type="button">打开摄像头</button>
+      <label class="prompt-label" for="prompt">要满足的文字</label>
+      <textarea id="prompt" rows="3" maxlength="80" placeholder="自己写一句，例如：请微笑并用单手比耶"></textarea>
+      <p class="prompt-help">句子里写上表情、动作，或两样一起写。可以说微笑、惊讶、生气、单手比耶、双手比耶、比心。下面是例子，点一下会填进输入框。</p>
+      <div id="prompts" class="prompts"></div>
+      <div class="result">
+        <div id="summary">还没有画面</div>
+        <div id="checks"></div>
+        <div id="banner" class="banner">等待</div>
+        <p id="status"></p>
+      </div>
+      <div class="enroll">
+        <input id="name" placeholder="注册名字，例如张三" maxlength="30">
+        <button id="capture" type="button" disabled>用当前画面拍一张</button>
+        <button id="commit" class="go" type="button" disabled>完成注册</button>
+        <p id="enroll-note">至少拍 3 张正脸。注册的是你这边摄像头里的人。</p>
+      </div>
+    </aside>
+  </main>
+  <script>
+    const promptsBox = document.querySelector("#prompts");
+    const view = document.querySelector("#view");
+    const pen = view.getContext("2d");
+    const video = document.querySelector("#camera");
+    const handEdges = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [0, 9], [9, 10], [10, 11], [11, 12],
+      [0, 13], [13, 14], [14, 15], [15, 16],
+      [0, 17], [17, 18], [18, 19], [19, 20],
+      [5, 9], [9, 13], [13, 17]
+    ];
+    let overlay = null;
+    const promptInput = document.querySelector("#prompt");
+    const hint = document.querySelector("#hint");
+    const start = document.querySelector("#start");
+    const summary = document.querySelector("#summary");
+    const checks = document.querySelector("#checks");
+    const banner = document.querySelector("#banner");
+    const status = document.querySelector("#status");
+    const enrolled = document.querySelector("#enrolled");
+    const nameInput = document.querySelector("#name");
+    const capture = document.querySelector("#capture");
+    const commit = document.querySelector("#commit");
+    const enrollNote = document.querySelector("#enroll-note");
+    let running = false;
+    let busy = false;
+    let saved = 0;
+
+    function currentFrame() {
+      const canvas = document.createElement("canvas");
+      const scale = Math.min(1, 640 / video.videoWidth);
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.7));
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    function show(data) {
+      overlay = data;
+      summary.textContent = data.summary || "";
+      checks.innerHTML = "";
+      for (const item of data.checks || []) {
+        const row = document.createElement("div");
+        row.className = "check " + (item.ok ? "ok" : "bad");
+        row.textContent = item.title + "  " + (item.ok ? "通过" : "未过") + "  " + item.detail;
+        checks.appendChild(row);
+      }
+      banner.textContent = data.message || "不通过";
+      banner.className = "banner" + (data.passed ? " ok" : "");
+      status.textContent = "表情 " + (data.expression || "") + " · 手势 " + (data.gesture || "");
+      const names = data.enrolled || [];
+      enrolled.textContent = names.length ? "已注册 " + names.join("、") : "还没有注册任何人";
+    }
+
+    async function loop() {
+      if (!running || busy || !video.videoWidth) return;
+      busy = true;
+      try {
+        const blob = await currentFrame();
+        const image = await blobToBase64(blob);
+        const response = await fetch("/api/frame", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: promptInput.value, image }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "识别失败");
+        show(data);
+        hint.textContent = "画面来自这台电脑的摄像头，识别在服务器上完成。";
+      } catch (error) {
+        hint.textContent = error.message;
+      } finally {
+        busy = false;
+      }
+    }
+
+    function paint() {
+      requestAnimationFrame(paint);
+      if (!video.videoWidth) return;
+      if (view.width !== video.videoWidth || view.height !== video.videoHeight) {
+        view.width = video.videoWidth;
+        view.height = video.videoHeight;
+      }
+      pen.save();
+      pen.translate(view.width, 0);
+      pen.scale(-1, 1);
+      pen.drawImage(video, 0, 0, view.width, view.height);
+      pen.restore();
+      drawOverlay();
+    }
+
+    function drawOverlay() {
+      if (!overlay) return;
+      const width = view.width;
+      const height = view.height;
+      pen.lineWidth = 4;
+      pen.font = "28px sans-serif";
+      for (const face of overlay.faces || []) {
+        const color = face.subject && overlay.passed ? "#4ad68c" : (face.name ? "#f5b856" : "#ff6b6b");
+        const [x1, y1, x2, y2] = face.box.map((value, index) => value * (index % 2 ? height : width));
+        pen.strokeStyle = color;
+        pen.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        pen.fillStyle = color;
+        const label = (face.subject ? "核验 " : "") + (face.name || "未注册") + "  " + Number(face.score).toFixed(2);
+        pen.fillText(label, x1, Math.max(32, y1 - 10));
+      }
+      for (const hand of overlay.hands || []) {
+        pen.strokeStyle = hand.label ? "#4ad68c" : "#78b4ff";
+        pen.lineWidth = 3;
+        pen.beginPath();
+        for (const [start, end] of handEdges) {
+          const first = hand.points[start];
+          const second = hand.points[end];
+          pen.moveTo(first[0] * width, first[1] * height);
+          pen.lineTo(second[0] * width, second[1] * height);
+        }
+        pen.stroke();
+        if (hand.label) {
+          const wrist = hand.points[0];
+          pen.fillStyle = "#4ad68c";
+          pen.fillText(hand.label === "finger_heart" ? "比心" : "比耶", wrist[0] * width, wrist[1] * height);
+        }
+      }
+    }
+
+    start.addEventListener("click", async () => {
+      start.textContent = "正在打开摄像头…";
+      hint.textContent = "请在浏览器弹出的窗口里允许使用摄像头。";
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        start.textContent = "打开摄像头";
+        hint.textContent = "这个浏览器不允许在当前页面使用摄像头。请用 Chrome 或 Edge 打开 https 地址，并继续访问。";
+        return;
+      }
+      try {
+        video.srcObject = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 960 }, height: { ideal: 540 } },
+          audio: false,
+        });
+        await video.play();
+        running = true;
+        start.disabled = true;
+        start.textContent = "摄像头已打开";
+        capture.disabled = false;
+        hint.textContent = "摄像头已打开，正在识别。";
+      } catch (error) {
+        start.textContent = "打开摄像头";
+        hint.textContent = "打不开摄像头：" + (error.message || "请允许浏览器使用摄像头");
+      }
+    });
+
+    capture.addEventListener("click", async () => {
+      const name = nameInput.value.trim();
+      if (!name) {
+        enrollNote.textContent = "先填写名字。";
+        return;
+      }
+      capture.disabled = true;
+      try {
+        const image = await blobToBase64(await currentFrame());
+        const response = await fetch("/api/enroll", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, image }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "注册失败");
+        saved = data.count;
+        enrollNote.textContent = "已拍 " + saved + " 张" + (saved >= 3 ? "，可以完成注册。" : "，至少 3 张。");
+        commit.disabled = saved < 3;
+      } catch (error) {
+        enrollNote.textContent = error.message;
+      } finally {
+        capture.disabled = false;
+      }
+    });
+
+    commit.addEventListener("click", async () => {
+      const name = nameInput.value.trim();
+      commit.disabled = true;
+      try {
+        const response = await fetch("/api/enroll/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "保存失败");
+        saved = 0;
+        enrollNote.textContent = "已注册 " + data.name + "。";
+        enrolled.textContent = "已注册 " + (data.enrolled || [data.name]).join("、");
+      } catch (error) {
+        enrollNote.textContent = error.message;
+        commit.disabled = saved < 3;
+      }
+    });
+
+    async function loadInfo() {
+      const info = await (await fetch("/api/info")).json();
+      const names = info.enrolled || [];
+      enrolled.textContent = names.length ? "已注册 " + names.join("、") : "还没有注册任何人";
+      promptsBox.innerHTML = "";
+      info.prompts.forEach((text, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = (index + 1) + "  " + text;
+        button.addEventListener("click", () => {
+          promptInput.value = text;
+          for (const item of promptsBox.children) item.classList.remove("active");
+          button.classList.add("active");
+        });
+        promptsBox.appendChild(button);
+      });
+      if (!promptInput.value && info.prompts.length) promptInput.value = info.prompts[0];
+    }
+
+    loadInfo().catch(() => {
+      enrolled.textContent = "连不上服务器。";
+    });
+    promptInput.addEventListener("input", () => {
+      for (const item of promptsBox.children) item.classList.remove("active");
+    });
+    paint();
+    setInterval(loop, 200);
+  </script>
+</body>
+</html>

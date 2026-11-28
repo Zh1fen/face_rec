@@ -28,6 +28,14 @@ RED = (255, 107, 107)
 AMBER = (245, 184, 86)
 
 
+def render_scene(frame: np.ndarray, view, passed: bool, height: int = 720) -> np.ndarray:
+    canvas = _fit_height(frame, height)
+    image = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    pen = ImageDraw.Draw(image)
+    _draw_scene(pen, image.size, frame.shape[1], frame.shape[0], view, passed)
+    return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+
+
 def compose(
     frame: np.ndarray,
     view,

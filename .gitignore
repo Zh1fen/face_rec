@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 data/embeddings.npy
 data/names.json
+data/web.key
+data/web.crt
 models/*.onnx
 models/*.task
 models/*.part
